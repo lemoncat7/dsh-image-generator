@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Image generation",
+    "description": "Configure the image API endpoint, key and model for conversations.",
+    "detail": "locale/en.md"
+  }
+}

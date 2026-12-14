@@ -11,9 +11,13 @@ const MAX_REFERENCE_BYTES = 20 * 1024 * 1024
 const MAX_REFERENCE_TOTAL_BYTES = 64 * 1024 * 1024
 
 export interface ImageToolConfig { baseURL: string; model: string; requestTimeoutMs: number }
+export interface ReferenceUpload { data: Uint8Array; mediaType: string; name: string; source: string }
+export interface GeneratedImage { path:string; digest:string; bytes:number; mediaType:string }
+export interface ResolvedReferences { uploads: ReferenceUpload[]; confirm?(images:GeneratedImage[]):void }
 export interface ImageToolRuntime {
   config(): ImageToolConfig
   apiKey(): Promise<string | undefined>
+  resolveReferences?(exec:ToolRunContext,requested:string[],signal:AbortSignal):Promise<ResolvedReferences|undefined>
 }
 
 export function imageGenerationTool(runtime: ImageToolRuntime): ToolDefinition {
@@ -26,7 +30,7 @@ export function imageGenerationTool(runtime: ImageToolRuntime): ToolDefinition {
         prompt: { type: 'string', description: 'Complete image prompt including subject, composition, lighting, and style.' },
         size: { type: 'string', enum: ['auto', '1024x1024', '1536x1024', '1024x1536'], description: 'Output size. Defaults to 1024x1024.' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: 'Number of images. Defaults to 1.' },
-        referenceImages: { type: 'array', maxItems: MAX_REFERENCE_IMAGES, items: { type: 'string' }, description: 'Optional 1–8 PNG/JPEG/WebP paths inside the current conversation workspace. Their array order is preserved for multi-reference editing.' },
+        referenceImages: { type: 'array', maxItems: MAX_REFERENCE_IMAGES, items: { type: 'string' }, description: 'Optional 1–8 approved PNG/JPEG/WebP references in order. In partner chats use the image IDs from the current turn; partner reference authorization is verified before uploading. Other chats accept paths inside the current workspace.' },
       },
       required: ['prompt'],
     },
@@ -57,7 +61,7 @@ export function validateGenerateInput(value: unknown): GenerateInput {
 async function executeImageGeneration(input: GenerateInput, exec: ToolRunContext, runtime: ImageToolRuntime): Promise<{ files: Array<{ path: string; revisedPrompt?: string }>; model: string; diagnosticPath?:string }> {
   const config = runtime.config()
   const apiKey = await runtime.apiKey()
-  if (apiKey === undefined) throw new Error('请先在插件设置中保存生图 API Key')
+  if (apiKey === undefined) throw new Error('请先在「插件 → 已安装 → 图像生成」中保存生图 API Key')
   const cwd = exec.agent?.session.header.cwd
   if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('当前会话没有可用的工作目录')
   const controller = new AbortController()
@@ -66,12 +70,14 @@ async function executeImageGeneration(input: GenerateInput, exec: ToolRunContext
   const diagnostic=await beginImageDiagnostic(cwd,{tool:'generate_image',callId:exec.callId,model:config.model,prompt:input.prompt,size:input.size,count:input.count,referenceImages:input.referenceImages})
   const references:Array<{path:string;sha256:string;bytes:number;mediaType:string}>=[]
   const files:Array<{path:string;revisedPrompt?:string}>=[]
+  const generated:GeneratedImage[]=[]
   let httpStatus:number|undefined
   let providerError:Record<string,unknown>|undefined
   try {
-    const request = input.referenceImages.length === 0
+    const resolved = await runtime.resolveReferences?.(exec,input.referenceImages,signal)
+    const request = (resolved?.uploads.length ?? input.referenceImages.length) === 0
       ? { endpoint: generationEndpoint(config.baseURL), body: JSON.stringify({ model: config.model, prompt: input.prompt, size: input.size, n: input.count }), contentType: 'application/json' }
-      : { endpoint: editEndpoint(config.baseURL), body: await editForm(input, config.model, cwd, references), contentType: undefined }
+      : { endpoint: editEndpoint(config.baseURL), body: await editForm(input, config.model, cwd, references,resolved?.uploads), contentType: undefined }
     const response = await fetch(request.endpoint, {
       method: 'POST', signal,
       headers: { authorization: `Bearer ${apiKey}`, ...(request.contentType ? { 'content-type': request.contentType } : {}), accept: 'application/json' },
@@ -91,8 +97,10 @@ async function executeImageGeneration(input: GenerateInput, exec: ToolRunContext
       if (image === undefined) throw new Error('生图结果缺少 url 或 b64_json')
       const path = join(directory, `${Date.now()}-${randomUUID().slice(0, 8)}.${extension(image.mediaType)}`)
       await writeFile(path, image.data, { flag: 'wx', mode: 0o600 })
+      if(resolved?.confirm)generated.push({path,digest:createHash('sha256').update(image.data).digest('hex'),bytes:image.data.length,mediaType:image.mediaType})
       files.push({ path, ...(item.revised_prompt === undefined ? {} : { revisedPrompt: item.revised_prompt }) })
     }
+    resolved?.confirm?.(generated)
     const diagnosticPath=await diagnostic?.finish({status:'succeeded',httpStatus,references,files})
     return { files, model: config.model,...(diagnosticPath?{diagnosticPath}:{}) }
   } catch(reason) {
@@ -103,30 +111,38 @@ async function executeImageGeneration(input: GenerateInput, exec: ToolRunContext
   } finally { clearTimeout(timer) }
 }
 
-async function editForm(input: GenerateInput, model: string, cwd: string, references:Array<{path:string;sha256:string;bytes:number;mediaType:string}>): Promise<FormData> {
-  const root = await realpath(cwd)
-  const images = [] as Array<{ data: Buffer; mediaType: string; name: string }>
-  let totalBytes = 0
-  for (const requested of input.referenceImages) {
+async function editForm(input: GenerateInput, model: string, cwd: string, references:Array<{path:string;sha256:string;bytes:number;mediaType:string}>, approved?:ReferenceUpload[]): Promise<FormData> {
+  const root = approved ? undefined : await realpath(cwd)
+  const images:ReferenceUpload[] = approved??[]
+  let available=MAX_REFERENCE_TOTAL_BYTES
+  if (root) for (const requested of input.referenceImages) {
     const path = await realpath(resolve(root, requested))
     const within = relative(root, path)
     if (within === '..' || within.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || resolve(root, within) !== path) throw new Error('参考图必须位于当前会话工作目录内')
     const info = await stat(path)
     if (!info.isFile()) throw new Error(`参考图不是文件：${requested}`)
     if (info.size === 0 || info.size > MAX_REFERENCE_BYTES) throw new Error(`单张参考图必须小于 ${MAX_REFERENCE_BYTES / 1024 / 1024} MB`)
-    totalBytes += info.size
-    if (totalBytes > MAX_REFERENCE_TOTAL_BYTES) throw new Error(`参考图总大小不能超过 ${MAX_REFERENCE_TOTAL_BYTES / 1024 / 1024} MB`)
-    const data = await readFile(path)
-    const mediaType=sniff(data)
-    references.push({path,sha256:createHash('sha256').update(data).digest('hex'),bytes:data.length,mediaType})
-    images.push({ data, mediaType, name: basename(path) })
+    available-=info.size
+    if(available<0)throw Error('参考图总大小不能超过 64 MB')
+    images.push({data:await readFile(path),mediaType:'',name:basename(path),source:path})
   }
+  if (images.length > MAX_REFERENCE_IMAGES) throw Error('参考图数量超过上限')
+  let totalBytes = 0
+  const checked = images.map(image=>{
+    const data=Buffer.from(image.data.buffer,image.data.byteOffset,image.data.byteLength)
+    if (!data.length || data.length > MAX_REFERENCE_BYTES) throw Error(`单张参考图必须小于 ${MAX_REFERENCE_BYTES / 1024 / 1024} MB`)
+    totalBytes += data.length
+    if (totalBytes > MAX_REFERENCE_TOTAL_BYTES) throw Error(`参考图总大小不能超过 ${MAX_REFERENCE_TOTAL_BYTES / 1024 / 1024} MB`)
+    const mediaType=sniff(data)
+    references.push({path:image.source,sha256:createHash('sha256').update(data).digest('hex'),bytes:data.length,mediaType})
+    return {...image,mediaType}
+  })
   const form = new FormData()
   form.set('model', model)
   form.set('prompt', input.prompt)
   form.set('size', input.size)
   form.set('n', String(input.count))
-  for (const image of images) form.append('image[]', new Blob([Uint8Array.from(image.data)], { type: image.mediaType }), image.name)
+  for (const image of checked) form.append('image[]', new Blob([Uint8Array.from(image.data)], { type: image.mediaType }), image.name)
   return form
 }
 

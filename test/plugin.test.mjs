@@ -29,6 +29,8 @@ test('client only provides styled plugin settings without a generation workspace
   assert.match(css, /prefers-reduced-motion:reduce/)
   assert.doesNotMatch(client, /sidebar\.footer\.action/)
   assert.doesNotMatch(client, /function Workspace/)
+  assert.match(client, /name: 'plugins\.bundle\.config', key: '@lemoncat7\/dsh-image-generator'/)
+  assert.doesNotMatch(client, /settings\.section/)
   assert.match(client, /settings\.plugins\.tab/)
 })
 

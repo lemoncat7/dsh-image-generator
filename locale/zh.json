@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "图像生成",
+    "description": "为会话配置生图服务地址、API 密钥和模型。",
+    "detail": "locale/zh.md"
+  }
+}

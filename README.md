@@ -1,13 +1,11 @@
 # DSH Image Generator
 
 
-一个轻量的 OpenAI 通用协议生图工具插件。API URL、API Key 和模型在 DSH 设置页配置，会话通过 `generate_image` 生成图片；插件不提供独立生图工作台。
+一个轻量的 OpenAI 通用协议生图工具插件。API URL、API Key 和模型在「插件 → 已安装 → 图像生成」中配置，会话通过 `generate_image` 生成图片；插件不提供独立生图工作台。
 
 API Key 由 DSH 凭据服务保存，不会发送到浏览器。工具调用配置地址下的 `images/generations`，支持兼容服务返回 `url` 或 `b64_json`，并把图片保存到当前会话工作目录。
 
 工具支持传入 1–8 张当前会话工作目录内的 PNG/JPEG/WebP 参考图；有参考图时自动调用 `images/edits`，并保持参考图顺序。
-
-当前插件版本 **0.3.8**，见[发布说明](docs/releases/0.3.8.md)。
 
 ## 兼容性
 

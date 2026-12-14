@@ -1,11 +1,17 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { useEffect, useState } from 'react'
 import cssText from './client.css'
 import { settingsSurfaceCss } from './settings-surface.js'
 import { API_PREFIX, SETTINGS_REQUEST_HEADER, type PublicConfig } from './protocol.js'
+
+// DSH 0.3 provides this keyed slot. The 0.2 build types only declare the legacy tab.
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    'plugins.bundle.config': { kind: 'keyed'; scope: 'root'; owner: { readonly view: 'page' | 'summary' } }
+  }
+}
 
 const STYLE_ID = '@lemoncat7/dsh-image-generator/client'
 
@@ -13,13 +19,16 @@ export const inject = ['slots']
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(installStyles, 'image-generator: settings styles')
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    name: 'plugins.bundle.config', key: '@lemoncat7/dsh-image-generator',
+  }, SettingsCard))
   ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
     name: 'settings.plugins.tab', id: 'lemoncat7-image-generator', label: () => '图像生成',
   }, SettingsCard))
 }
 
 function SettingsCard(): JSX.Element {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   const [saved, setSaved] = useState<PublicConfig>()
   const [draft, setDraft] = useState<PublicConfig>()
   const [apiKey, setApiKey] = useState('')
@@ -44,7 +53,7 @@ function SettingsCard(): JSX.Element {
     } catch (reason) { setNotice({ kind: 'error', text: message(reason) }) } finally { setBusy(undefined) }
   }
   const dirty = draft !== undefined && (apiKey.trim() !== '' || draft.baseURL !== saved?.baseURL || draft.model !== saved?.model || draft.requestTimeoutMs !== saved?.requestTimeoutMs)
-  return <li className={`dsh-plugin-settings dsh-image-settings${open ? ' is-open' : ''}`}>
+  return <section className={`dsh-plugin-settings dsh-image-settings${open ? ' is-open' : ''}`}>
     <button type="button" className="dsh-image-settings-head" onClick={() => setOpen(value => !value)} aria-expanded={open}><span><strong>生图工具</strong><small>为会话提供 OpenAI 通用协议生图能力</small></span><em>{saved === undefined ? '连接配置' : saved.keyConfigured ? '已配置' : '未配置'}<i aria-hidden="true" /></em></button>
     {open && <div className="dsh-image-settings-body">
       {draft === undefined ? <p className="dsh-image-settings-state">正在读取设置…</p> : <>
@@ -56,7 +65,7 @@ function SettingsCard(): JSX.Element {
         <footer><button type="button" onClick={() => { void submit('POST') }} disabled={busy !== undefined || draft.baseURL.trim() === '' || draft.model.trim() === ''}>{busy === 'test' ? '测试中…' : '测试连接'}</button><button type="button" className="is-primary" onClick={() => { void submit('PUT') }} disabled={!dirty || busy !== undefined}>{busy === 'save' ? '保存中…' : '保存'}</button></footer>
       </>}
     </div>}
-  </li>
+  </section>
 }
 
 async function request<T>(url: string, payload?: unknown, method: 'PUT' | 'POST' = 'POST'): Promise<T> {

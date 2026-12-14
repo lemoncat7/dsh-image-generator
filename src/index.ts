@@ -8,7 +8,7 @@ import { body, errorMessage, json, trusted } from './http.js'
 import {
   API_KEY_REFERENCE, API_PREFIX, normalizeBaseURL, type PublicConfig,
 } from './protocol.js'
-import { imageGenerationTool } from './tool.js'
+import { imageGenerationTool, type ResolvedReferences } from './tool.js'
 
 export { validateGenerateInput } from './tool.js'
 
@@ -42,7 +42,13 @@ export function apply(context: Context, initial: Volatile<Config>): void {
   ctx.effect(() => ctx.settings.configure({ auto: false }))
 
   const apiKey = async (): Promise<string | undefined> => (await ctx.credentials.resolve(credentialRef(API_KEY_REFERENCE)))?.value
-  ctx.effect(() => ctx.tools.register(imageGenerationTool({ config: active, apiKey })), 'image-generator: tool')
+  ctx.effect(() => ctx.tools.register(imageGenerationTool({
+    config:active,apiKey,
+    resolveReferences:(exec,requested,signal)=>{
+      const service=ctx.get('dshPartnerImageReferences') as {resolve(agent:typeof exec.agent,requested:string[],signal:AbortSignal):Promise<ResolvedReferences|undefined>}|undefined
+      return service?.resolve(exec.agent,requested,signal)??Promise.resolve(undefined)
+    },
+  })), 'image-generator: tool')
 
   ctx.inject(['webServer', 'settings'], injectedCtx => {
     const webCtx = injectedCtx as RuntimeContext & typeof injectedCtx
